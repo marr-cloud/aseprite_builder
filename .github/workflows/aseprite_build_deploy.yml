@@ -214,7 +214,7 @@ jobs:
             Custom build of Aseprite ${{ needs.prepare-build.outputs.selected_tag }}
 
             ${{ needs.prepare-build.outputs.version_info }}
-          artifacts: "artifacts/*/Aseprite-*.zip"
+          artifacts: "artifacts/**/Aseprite-*.zip"
           draft: true
           prerelease: false
           allowUpdates: true
