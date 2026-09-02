@@ -4,16 +4,38 @@ on:
   workflow_dispatch:
     inputs:
       aseprite_version:
-        description: "Versión de Aseprite a compilar (ej: v1.3.7 o 'latest')"
+        description: "Aseprite tag to build (e.g. v1.3.18.3 or 'latest')"
         required: true
         default: "latest"
         type: string
+      platforms:
+        description: "Platforms to build"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - linux
+          - macos
+          - windows+linux
+          - windows+macos
+          - linux+macos
   push:
     branches:
       - master
 
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.event.inputs.aseprite_version || 'latest' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 env:
   BUILD_TYPE: Release
+  # Skia tag pinned by aseprite/laf (see https://github.com/aseprite/laf/blob/main/misc/skia-tag.txt)
+  SKIA_TAG: m124-08a5439a6b
 
 jobs:
   prepare-build:
@@ -23,118 +45,140 @@ jobs:
       selected_tag: ${{ steps.get_version.outputs.selected_tag }}
       selected_download_url: ${{ steps.get_version.outputs.selected_download_url }}
       version_info: ${{ steps.get_version.outputs.version_info }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
-      - name: Get version info
+      - name: Resolve Aseprite version
         id: get_version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Obtener la versión solicitada
+          set -euo pipefail
           REQUESTED_VERSION="${{ github.event.inputs.aseprite_version }}"
-
-          if [ -z "$REQUESTED_VERSION" ]; then
-            REQUESTED_VERSION="latest"
-          fi
+          REQUESTED_VERSION="${REQUESTED_VERSION:-latest}"
 
           if [[ "$REQUESTED_VERSION" == "latest" ]]; then
-            # Obtener la última release
-            data=$(curl -sL "https://api.github.com/repos/aseprite/aseprite/releases/latest")
-            TAG=$(echo "${data}" | jq -r '.tag_name')
-            VERSION_INFO=$(echo "${data}" | jq -r '.body')
+            endpoint="repos/aseprite/aseprite/releases/latest"
           else
-            # Asegurar que tiene formato vX.X.X si solo se proporcionó X.X.X
-            if [[ ! "$REQUESTED_VERSION" == v* ]]; then
-              REQUESTED_VERSION="v${REQUESTED_VERSION}"
-            fi
-            
-            # Obtener información de la versión solicitada
-            data=$(curl -sL "https://api.github.com/repos/aseprite/aseprite/releases/tags/${REQUESTED_VERSION}")
-            TAG=$(echo "${data}" | jq -r '.tag_name')
-            VERSION_INFO=$(echo "${data}" | jq -r '.body')
-            
-            if [ "$TAG" = "null" ]; then
-              echo "Error: La versión ${REQUESTED_VERSION} no existe"
-              exit 1
-            fi
+            [[ "$REQUESTED_VERSION" != v* ]] && REQUESTED_VERSION="v${REQUESTED_VERSION}"
+            endpoint="repos/aseprite/aseprite/releases/tags/${REQUESTED_VERSION}"
           fi
 
-          DOWNLOAD_URL=$(echo "${data}" | jq -r '.assets[].browser_download_url' | grep Source.zip)
+          data=$(gh api "$endpoint")
+          TAG=$(echo "$data" | jq -r '.tag_name')
+          if [[ -z "$TAG" || "$TAG" == "null" ]]; then
+            echo "::error::Aseprite version '${REQUESTED_VERSION}' not found"
+            exit 1
+          fi
 
-          # Escapar caracteres especiales para GitHub Output
-          VERSION_INFO_ESCAPED=$(echo "$VERSION_INFO" | tr '\n' ' ' | tr -d '\r' | sed 's/"/\\"/g')
+          DOWNLOAD_URL=$(echo "$data" | jq -r '.assets[].browser_download_url' | grep -i 'Source.zip$' | head -n1)
+          if [[ -z "$DOWNLOAD_URL" ]]; then
+            echo "::error::No Source.zip asset found for ${TAG}"
+            exit 1
+          fi
 
-          echo "selected_tag=${TAG}" >> $GITHUB_OUTPUT
-          echo "selected_download_url=${DOWNLOAD_URL}" >> $GITHUB_OUTPUT
+          echo "selected_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "selected_download_url=${DOWNLOAD_URL}" >> "$GITHUB_OUTPUT"
           {
             echo "version_info<<EOF"
-            echo "$VERSION_INFO"
+            echo "$data" | jq -r '.body'
             echo "EOF"
-          } >> $GITHUB_OUTPUT
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build matrix from platform selection
+        id: matrix
+        run: |
+          set -euo pipefail
+          # For push events default to all; for dispatch honor the input
+          selection="${{ github.event.inputs.platforms }}"
+          selection="${selection:-all}"
+
+          declare -A map=(
+            [windows]='"windows-2022"'
+            [linux]='"ubuntu-latest"'
+            [macos]='"macOS-latest"'
+          )
+
+          case "$selection" in
+            all)            keys="windows linux macos" ;;
+            windows+linux)  keys="windows linux" ;;
+            windows+macos)  keys="windows macos" ;;
+            linux+macos)    keys="linux macos" ;;
+            windows|linux|macos) keys="$selection" ;;
+            *) echo "::error::Unknown platform selection: $selection"; exit 1 ;;
+          esac
+
+          items=""
+          for k in $keys; do
+            items+="${items:+,}${map[$k]}"
+          done
+          echo "matrix={\"os\":[${items}]}" >> "$GITHUB_OUTPUT"
 
   build-aseprite:
-    name: Build Aseprite
+    name: Build Aseprite (${{ matrix.os }})
     needs: prepare-build
     runs-on: ${{ matrix.os }}
     strategy:
-      matrix:
-        #os: [windows-2022, ubuntu-latest, macOS-latest]
-        os: [windows-2022]
       fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-build.outputs.matrix) }}
     steps:
-      - name: (Windows) Install dependencies
-        if: matrix.os == 'windows-2022'
+      - name: (Windows) Install Ninja
+        if: runner.os == 'Windows'
         uses: seanmiddleditch/gha-setup-ninja@v6
 
-      - name: (Windows) Remove OpenSSL from PATH
-        if: matrix.os == 'windows-2022'
-        shell: powershell
+      - name: (Windows) Remove preinstalled OpenSSL from PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           if (Test-Path "C:\Program Files\OpenSSL\") {
             Remove-Item -Recurse -Force "C:\Program Files\OpenSSL\"
           }
 
-      - name: (Ubuntu) Install dependencies
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo apt update && sudo apt install -y g++ clang cmake ninja-build libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev libfontconfig1-dev
+      - name: (Linux) Install build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ clang cmake ninja-build \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libgl1-mesa-dev libfontconfig1-dev
 
-      - name: (macOS) Install dependencies
-        if: matrix.os == 'macOS-latest'
+      - name: (macOS) Install build dependencies
+        if: runner.os == 'macOS'
         run: brew install ninja p7zip
 
-      - name: Get Skia from cache
+      - name: Restore Skia from cache
         id: skia-cache
         uses: actions/cache@v6
         with:
           path: skia
-          key: skia-${{ matrix.os }}-m124-cache
+          key: skia-${{ matrix.os }}-${{ env.SKIA_TAG }}
 
-      - name: Download Skia if not in cache (Linux)
-        if: steps.skia-cache.outputs.cache-hit != 'true' && matrix.os == 'ubuntu-latest'
+      - name: Download Skia
+        if: steps.skia-cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
-          curl -o Skia-Linux-Release-X64.zip -L https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-Linux-Release-x64.zip
-          unzip Skia-Linux-Release-X64.zip -d skia
-
-      - name: Download Skia if not in cache (Windows/macOS)
-        if: steps.skia-cache.outputs.cache-hit != 'true' && matrix.os != 'ubuntu-latest'
-        run: |
-          curl -o Skia-${{ runner.os }}-Release-X64.zip -L https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-${{ runner.os }}-Release-x64.zip
-          unzip Skia-${{ runner.os }}-Release-X64.zip -d skia
+          set -euo pipefail
+          zip="Skia-${{ runner.os }}-Release-x64.zip"
+          curl -fL -o "$zip" \
+            "https://github.com/aseprite/skia/releases/download/${SKIA_TAG}/${zip}"
+          unzip -q "$zip" -d skia
 
       - name: Download Aseprite source
+        shell: bash
         run: |
-          curl -o Aseprite-source.zip -L ${{ needs.prepare-build.outputs.selected_download_url }}
-          unzip Aseprite-source.zip -d aseprite
+          set -euo pipefail
+          curl -fL -o Aseprite-source.zip "${{ needs.prepare-build.outputs.selected_download_url }}"
+          unzip -q Aseprite-source.zip -d aseprite
           mkdir -p aseprite/build
 
-      - name: (Windows) Set architecture for the produced binary
-        if: matrix.os == 'windows-2022'
-        shell: cmd
-        run: call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64
-
-      - name: (Windows) Setting Visual Studio build environment variables and paths
-        if: matrix.os == 'windows-2022'
+      - name: (Windows) Import Visual Studio dev environment
+        if: runner.os == 'Windows'
         uses: seanmiddleditch/gha-setup-vsdevenv@v5
+        with:
+          arch: x64
 
-      - name: (Windows) Run CMake
-        if: matrix.os == 'windows-2022'
+      - name: (Windows) Configure with CMake
+        if: runner.os == 'Windows'
         working-directory: aseprite/build
         shell: pwsh
         run: |
@@ -146,18 +190,18 @@ jobs:
                 -DSKIA_LIBRARY="$(Convert-Path ../../skia/out/Release-x64/skia.lib)" `
                 -G Ninja ..
 
-      - name: (Ubuntu) Run CMake
-        if: matrix.os == 'ubuntu-latest'
+      - name: (Linux) Configure with CMake
+        if: runner.os == 'Linux'
         working-directory: aseprite/build
         run: |
           cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
                 -DLAF_BACKEND=skia \
-                -DSKIA_DIR=$(realpath ../../skia) \
-                -DSKIA_LIBRARY_DIR=$(realpath ../../skia/out/Release-x64) \
+                -DSKIA_DIR="$(realpath ../../skia)" \
+                -DSKIA_LIBRARY_DIR="$(realpath ../../skia/out/Release-x64)" \
                 -G Ninja ..
 
-      - name: (macOS) Run CMake
-        if: matrix.os == 'macOS-latest'
+      - name: (macOS) Configure with CMake
+        if: runner.os == 'macOS'
         working-directory: aseprite/build
         run: |
           cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
@@ -165,27 +209,29 @@ jobs:
                 -DCMAKE_OSX_DEPLOYMENT_TARGET=10.9 \
                 -DCMAKE_OSX_SYSROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk \
                 -DLAF_BACKEND=skia \
-                -DSKIA_DIR=$(realpath ../../skia) \
-                -DSKIA_LIBRARY_DIR=$(realpath ../../skia/out/Release-x64) \
+                -DSKIA_DIR="$(realpath ../../skia)" \
+                -DSKIA_LIBRARY_DIR="$(realpath ../../skia/out/Release-x64)" \
                 -G Ninja ..
 
-      - name: Run Ninja
+      - name: Build with Ninja
         working-directory: aseprite/build
         run: ninja aseprite
 
-      - name: Clean up build
+      - name: Trim generator binaries
         working-directory: aseprite/build/bin
         shell: bash
         run: rm -f gen modp_b64_gen gen.exe gen.exe.manifest modp_b64_gen.exe modp_b64_gen.exe.manifest
 
-      - name: (Windows) Make portable
-        if: matrix.os == 'windows-2022'
+      - name: (Windows) Add portable marker
+        if: runner.os == 'Windows'
         working-directory: aseprite/build/bin
+        shell: bash
         run: echo '# This file is here so Aseprite behaves as a portable program' > aseprite.ini
 
-      - name: Create package
+      - name: Package build
         working-directory: aseprite/build/bin
-        run: 7z -tzip a Aseprite-${{ needs.prepare-build.outputs.selected_tag }}-${{ runner.os }}.zip *
+        shell: bash
+        run: 7z -tzip a "Aseprite-${{ needs.prepare-build.outputs.selected_tag }}-${{ runner.os }}.zip" *
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
@@ -193,19 +239,23 @@ jobs:
           name: Aseprite-${{ needs.prepare-build.outputs.selected_tag }}-${{ runner.os }}
           path: aseprite/build/bin/Aseprite-${{ needs.prepare-build.outputs.selected_tag }}-${{ runner.os }}.zip
           retention-days: 30
+          if-no-files-found: error
 
   create-release:
     name: Create Release
     needs: [prepare-build, build-aseprite]
     runs-on: ubuntu-latest
-    if: always() && needs.prepare-build.result == 'success'
+    if: always() && needs.prepare-build.result == 'success' && needs.build-aseprite.result != 'cancelled'
+    permissions:
+      contents: write
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          pattern: Aseprite-*
 
-      - name: Create Release
+      - name: Create draft release
         uses: ncipollo/release-action@v1
         with:
           tag: ${{ needs.prepare-build.outputs.selected_tag }}
