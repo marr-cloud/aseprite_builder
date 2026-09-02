@@ -1,172 +1,70 @@
-# 🎨 Aseprite Builder
+# Aseprite Builder
 
-> Build [Aseprite](https://www.aseprite.org/) from source for **Windows**, **Linux**, and **macOS** using GitHub Actions — no manual compilation, no shady binaries, no EULA violations.
+Build [Aseprite](https://www.aseprite.org/) from source for **Windows**, **Linux**, and **macOS** using GitHub Actions.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![GitHub Actions](https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?logo=github-actions&logoColor=white)](https://github.com/meitrix8208/aseprite_builder/actions)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20macOS-blue)](https://github.com/meitrix8208/aseprite_builder/actions)
+[![CI](https://github.com/marr-cloud/aseprite_builder/actions/workflows/aseprite_build_deploy.yml/badge.svg)](https://github.com/marr-cloud/aseprite_builder/actions/workflows/aseprite_build_deploy.yml)
 
----
+Pick a version (or `latest`), trigger the workflow, and get a **draft release** in your repo with the compiled binaries.
 
-## What is this?
+- Compiled from the official [aseprite/aseprite](https://github.com/aseprite/aseprite) source on GitHub-hosted runners.
+- Binaries land as **draft releases** (only the repo owner sees them) — EULA-friendly.
+- Skia dependency cached per OS.
 
-An automated GitHub Actions workflow that compiles Aseprite from its official source code on demand. You pick a version (or just say `latest`), trigger the workflow, and minutes later you have a fresh build as a **draft release** in your repo.
+## Usage
 
-**Why use it?**
+1. **Fork** this repo.
+2. Go to **Actions → Build and deploy Aseprite new version → Run workflow**.
+3. Enter a tag (`v1.3.18.3`) or leave `latest`, pick which platforms to build, hit **Run**.
+4. When the run finishes, grab the ZIPs from the **Releases** tab (drafts are private to the repo owner).
 
-- 🔒 **Safe** — compiled directly from the official [aseprite/aseprite](https://github.com/aseprite/aseprite) source on GitHub runners
-- 📦 **EULA-friendly** — binaries are published as **draft releases** (only visible to the repo owner), not as public artifacts
-- 🎯 **Version-pinned** — build any released tag (`v1.3.7`, `v1.3.14.2`, etc.) or grab the latest one automatically
-- ⚡ **Cached** — Skia dependencies are cached per-OS for faster subsequent builds
+Any push to `master` also triggers a build of the latest Aseprite release across all three platforms.
 
----
+## Choosing platforms
 
-## 🚀 Usage
+The `platforms` input on the workflow dispatch lets you pick without editing the file:
 
-### 1. Fork or clone this repo
+- `all` (default), `windows`, `linux`, `macos`
+- Combinations: `windows+linux`, `windows+macos`, `linux+macos`
 
-```bash
-git clone https://github.com/meitrix8208/aseprite_builder.git
-cd aseprite_builder
-```
+For a permanent default (e.g. only Windows on push), edit the case block in `.github/workflows/aseprite_build_deploy.yml`.
 
-### 2. (Optional) Pick your target platforms
+## Build times & cost
 
-Edit `.github/workflows/aseprite_build_deploy.yml` and adjust the `os` matrix to only the platforms you need:
+GitHub gives you 2,000 free Actions minutes per month on private repos. Each OS bills at a different rate:
 
-```yaml
-strategy:
-  matrix:
-    os: [windows-latest, ubuntu-latest, macOS-latest]
-```
+| OS      | Real minutes | Multiplier | Billed |
+| ------- | -----------: | ---------: | -----: |
+| Ubuntu  |          ~10 |         ×1 |     10 |
+| Windows |          ~20 |         ×2 |     40 |
+| macOS   |           ~8 |        ×10 |     80 |
+| **All** |              |            |  **130** |
 
-> 💡 Skip this if you want all three. See [build times](#-build-times) for the cost breakdown.
+A full three-OS build costs ~130 billed minutes. Trim to one platform and you get ~15× more runs from the same quota. See the [Actions billing docs](https://docs.github.com/en/billing/managing-billing-for-github-actions/about-billing-for-github-actions).
 
-### 3. Trigger the build
+## Why `windows-2022` (and not `windows-latest`)?
 
-You have two options:
+`windows-latest` currently resolves to `windows-2025`. Both `windows-2022` and `windows-2025` ship Visual Studio 2022 by default, but pinning `windows-2022` keeps the toolchain stable across GitHub's periodic image rollouts. If you want VS 2026, you can point the matrix at `windows-2025-vs2026` instead — no path changes needed thanks to [`gha-setup-vsdevenv`](https://github.com/seanmiddleditch/gha-setup-vsdevenv) which auto-discovers the VS install via `vswhere`.
 
-**Option A — Manual dispatch (recommended):**
+## Configuration
 
-1. Go to the **Actions** tab on your fork
-2. Select **Build and deploy Aseprite new version**
-3. Click **Run workflow**
-4. Enter a version tag (e.g. `v1.3.7`) or leave it as `latest`
-5. Hit **Run workflow**
+Everything lives in `.github/workflows/aseprite_build_deploy.yml`:
 
-**Option B — Push to `master`:** any push to the `master` branch triggers a build of the latest Aseprite release.
+| Setting            | Value                | Where            |
+| ------------------ | -------------------- | ---------------- |
+| Build type         | `Release`            | `env.BUILD_TYPE` |
+| Skia tag           | `m124-08a5439a6b`    | `env.SKIA_TAG`   |
+| LAF backend        | `skia`               | CMake flag       |
+| macOS arch         | `x86_64` @ min 10.9  | CMake flags      |
+| Artifact retention | 30 days              | `upload-artifact` |
+| Release visibility | Draft                | `release-action` |
 
-### 4. Grab your build
+The Skia tag is what `aseprite/laf` currently pins ([`misc/skia-tag.txt`](https://github.com/aseprite/laf/blob/main/misc/skia-tag.txt)); bump it in one place when upstream moves.
 
-Once the workflow finishes, a **draft release** appears in your repo's Releases tab containing the `.zip` package for each OS you built. Only you (the repo owner) can see it.
+## Support Aseprite
 
----
+This workflow is legal because the source is open, but Aseprite is made by people who deserve your money if you use it. Buy a license: **[aseprite.org/#buy](https://aseprite.org/#buy)**.
 
-## ⚙️ How it works
+## License
 
-The workflow is split into **three jobs** that run in sequence:
-
-```text
-┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐
-│  prepare-build   │ ──▶ │  build-aseprite  │ ──▶ │  create-release  │
-│  (Ubuntu)        │     │  (matrix: 3 OS)  │     │  (Ubuntu)        │
-└──────────────────┘     └──────────────────┘     └──────────────────┘
-```
-
-### Job 1 — `prepare-build`
-
-Resolves which Aseprite version to build and extracts its metadata.
-
-- Reads the `aseprite_version` input (defaults to `latest`)
-- Queries the GitHub API for either the latest release or the specified tag
-- Extracts the source zip URL and the release notes
-- Fails early if the requested tag doesn't exist
-- Exposes `selected_tag`, `selected_download_url`, and `version_info` as outputs for downstream jobs
-
-### Job 2 — `build-aseprite`
-
-Runs in parallel across the OS matrix (`fail-fast: false`, so one platform's failure doesn't kill the others).
-
-1. **Install OS-specific dependencies**
-   - **Windows:** Ninja (via `gha-setup-ninja`), and strips the preinstalled OpenSSL from `PATH` to avoid conflicts
-   - **Ubuntu:** `g++`, `clang`, `cmake`, `ninja-build`, and X11/GL/fontconfig dev libraries
-   - **macOS:** `ninja` and `p7zip` via Homebrew
-2. **Restore Skia from cache** (key: `skia-<os>-m124-cache`)
-3. **Download Skia** (release `m124-08a5439a6b` from `aseprite/skia`) if the cache missed
-4. **Download and unzip the Aseprite source** using the URL resolved in job 1
-5. **Configure the Visual Studio environment** (Windows only, via `gha-setup-vsdevenv`, x64)
-6. **Run CMake** with `-G Ninja`, `LAF_BACKEND=skia`, and the cached Skia paths
-   - macOS pins `x86_64` with deployment target `10.9` against the Xcode SDK
-   - Windows ignores Chocolatey/Strawberry Perl paths to avoid picking up stray toolchains
-7. **Build with `ninja aseprite`**
-8. **Clean up generator binaries** (`gen`, `modp_b64_gen`, and their `.exe` variants)
-9. **Make it portable on Windows** by dropping an empty `aseprite.ini` next to the binary
-10. **Package** the `bin/` directory as `Aseprite-<tag>-<OS>.zip` using 7-Zip
-11. **Upload the zip as a GitHub artifact** (30-day retention)
-
-### Job 3 — `create-release`
-
-Runs only if `prepare-build` succeeded (builds can partially fail and you'll still get releases for the successful ones).
-
-- Downloads all build artifacts
-- Creates a **draft release** tagged with the Aseprite version, containing:
-  - All `Aseprite-*.zip` packages
-  - The original Aseprite release notes as the body
-- Uses `allowUpdates: true`, so re-running for the same tag updates the existing draft instead of failing
-
----
-
-## 🔧 Configuration at a glance
-
-| Setting | Value | Where |
-| :--- | :--- | :--- |
-| Build type | `Release` | `env.BUILD_TYPE` |
-| Skia version | `m124-08a5439a6b` | Skia download step |
-| LAF backend | `skia` | CMake flag |
-| Windows arch | `x64` | `VsDevCmd.bat -arch=x64` |
-| macOS arch | `x86_64` | `CMAKE_OSX_ARCHITECTURES` |
-| macOS min target | `10.9` | `CMAKE_OSX_DEPLOYMENT_TARGET` |
-| Artifact retention | 30 days | `upload-artifact` |
-| Release visibility | Draft | `ncipollo/release-action` |
-
----
-
-## ⏱ Build times
-
-GitHub gives you **2,000 free Actions minutes per month** on public repos with private forks. Each OS burns minutes at a different rate:
-
-| Operating System | Real minutes | Multiplier | Billed minutes |
-| :--- | :--- | :--- | :--- |
-| 🐧 Ubuntu | ~10 | ×1 | **10** |
-| 🪟 Windows | ~20 | ×2 | **40** |
-| 🍎 macOS | ~8 | ×10 | **80** |
-| | | **Total (all 3)** | **130** |
-
-> ⚠️ A full three-OS build costs ~130 billed minutes. If you only need one platform, trim the matrix and you'll get ~15× more builds out of the same quota. See the [GitHub Actions billing docs](https://docs.github.com/en/billing/managing-billing-for-github-actions/about-billing-for-github-actions) for details.
-
----
-
-## 📁 Project structure
-
-```text
-aseprite_builder/
-├── .github/
-│   └── workflows/
-│       └── aseprite_build_deploy.yml   # The entire build pipeline
-├── LICENSE                              # MIT
-└── README.md
-```
-
----
-
-## 💚 Support Aseprite
-
-This workflow compiles Aseprite from source, which is perfectly legal thanks to its open source code — but Aseprite is an amazing tool made by people who deserve your support. If you use it regularly, please buy a license:
-
-👉 **[aseprite.org/#buy](https://aseprite.org/#buy)**
-
----
-
-## 📄 License
-
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE).
