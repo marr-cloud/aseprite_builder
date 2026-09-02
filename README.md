@@ -44,7 +44,7 @@ A full three-OS build costs ~130 billed minutes. Trim to one platform and you ge
 
 ## Why `windows-2022` (and not `windows-latest`)?
 
-`windows-latest` currently resolves to `windows-2025`. Both `windows-2022` and `windows-2025` ship Visual Studio 2022 by default, but pinning `windows-2022` keeps the toolchain stable across GitHub's periodic image rollouts. If you want VS 2026, you can point the matrix at `windows-2025-vs2026` instead — no path changes needed thanks to [`gha-setup-vsdevenv`](https://github.com/seanmiddleditch/gha-setup-vsdevenv) which auto-discovers the VS install via `vswhere`.
+`windows-latest` currently resolves to `windows-2025`. Both `windows-2022` and `windows-2025` ship Visual Studio 2022 by default, but pinning `windows-2022` keeps the toolchain stable across GitHub's periodic image rollouts. If you want VS 2026, you can point the matrix at `windows-2025-vs2026` instead — no path changes needed thanks to [`TheMrMilchmann/setup-msvc-dev`](https://github.com/TheMrMilchmann/setup-msvc-dev) which auto-discovers the VS install via `vswhere`. Ninja is already preinstalled on all GitHub-hosted runners, so no separate setup action is needed for it.
 
 ## Configuration
 

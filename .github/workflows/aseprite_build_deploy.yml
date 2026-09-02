@@ -121,10 +121,6 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare-build.outputs.matrix) }}
     steps:
-      - name: (Windows) Install Ninja
-        if: runner.os == 'Windows'
-        uses: seanmiddleditch/gha-setup-ninja@v6
-
       - name: (Windows) Remove preinstalled OpenSSL from PATH
         if: runner.os == 'Windows'
         shell: pwsh
@@ -173,7 +169,7 @@ jobs:
 
       - name: (Windows) Import Visual Studio dev environment
         if: runner.os == 'Windows'
-        uses: seanmiddleditch/gha-setup-vsdevenv@v5
+        uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
           arch: x64
 
